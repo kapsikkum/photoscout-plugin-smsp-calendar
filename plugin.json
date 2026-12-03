@@ -1,8 +1,8 @@
 {
   "id": "events.24thframe.smsp-calendar",
   "name": "Sydney Motorsport Park Calendar",
-  "version": "1.0.0",
-  "description": "Track days, ride days, drift nights, race meetings and club events from the Sydney Motorsport Park calendar.",
+  "version": "1.1.0",
+  "description": "Track days, ride days, drift nights, race meetings and club events from the Sydney Motorsport Park calendar, read directly from its Salesforce Aura API.",
   "author": "24th Frame",
   "homepage": "https://www.sydneymotorsportpark.com.au/pages/calendar",
   "category": "events",
@@ -10,18 +10,9 @@
   "server": "server.js",
   "permissions": [
     { "kind": "events", "detail": "Sydney Motorsport Park event source and calendar link importer" },
-    { "kind": "network", "detail": "127.0.0.1:9222" },
-    { "kind": "network", "detail": "localhost:9222" },
-    { "kind": "network", "detail": "chromium:9222" }
+    { "kind": "network", "detail": "events.sydneymotorsportpark.com.au" }
   ],
   "settings": [
-    {
-      "key": "browserUrl",
-      "type": "string",
-      "label": "Chromium CDP Endpoint",
-      "default": "http://127.0.0.1:9222",
-      "help": "DevTools endpoint of the stealth Chromium used for the SMSP calendar. The core Facebook reader uses the same browser."
-    },
     {
       "key": "monthsAhead",
       "type": "number",
@@ -30,13 +21,6 @@
       "min": 1,
       "max": 24,
       "help": "How many months of the calendar to read on each refresh."
-    },
-    {
-      "key": "timeZone",
-      "type": "string",
-      "label": "Calendar time zone",
-      "default": "Australia/Sydney",
-      "help": "The zone the calendar's times are shown in. The SMSP calendar follows Australian Eastern time."
     }
   ]
 }

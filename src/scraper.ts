@@ -1,207 +1,158 @@
-import { Browser, type Page } from './cdp.js';
 import type { PluginRawEvent } from './sdk/server-api.js';
 
-export const CALENDAR_URL = 'https://events.sydneymotorsportpark.com.au/eventcalendar/s/';
+export const CALENDAR_PAGE = 'https://events.sydneymotorsportpark.com.au/eventcalendar/s/';
+export const AURA_URL = 'https://events.sydneymotorsportpark.com.au/eventcalendar/s/sfsites/aura?r=5&aura.ApexAction.execute=1';
 
 export interface ScrapeOptions {
-  browserUrl: string;
-  /** How many months after the current one to read. 12 covers a year. */
+  /** How many months after the current one to ask for. 12 covers a year. */
   monthsAhead?: number;
-  timeZone?: string;
 }
 
-interface CalendarCard {
-  id: string;
-  title: string;
-  date: string;
-  time: string;
+interface AuraEvent {
+  Id?: string;
+  Subject?: string;
+  StartDateTime?: string;
+  EndDateTime?: string;
+  ActivityDate?: string;
+  Location?: string;
+  IsAllDayEvent?: boolean;
 }
 
-interface MonthData {
-  head: string;
-  events: CalendarCard[];
+interface AuraResponse {
+  actions?: {
+    state?: string;
+    returnValue?: { returnValue?: string };
+    message?: string;
+  }[];
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** The framework id the Aura endpoint wants, from the page's bootstrap URL. */
+export function frameworkId(html: string): string | null {
+  const encoded = /fwuid%22%3A%22([^%"]+)/.exec(html)?.[1];
+  if (encoded) return decodeURIComponent(encoded);
+  return /"fwuid"\s*:\s*"([^"]+)"/.exec(html)?.[1] ?? null;
 }
 
-/** Calendar labels use "8:30a", "2p", "6:30p". */
-export function parseClock(label: string): { hour: number; minute: number } | null {
-  const m = /^\s*(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m?\b/i.exec(label.trim());
-  if (!m) return null;
-  let hour = Number(m[1]);
-  if (hour < 1 || hour > 12) return null;
-  if (m[3].toLowerCase() === 'p' && hour < 12) hour += 12;
-  if (m[3].toLowerCase() === 'a' && hour === 12) hour = 0;
-  return { hour, minute: Number(m[2] ?? 0) };
+/** The action body Salesforce's own calendar component posts. */
+export function auraBody(monthsAhead: number, fwuid: string): string {
+  const message = {
+    actions: [{
+      id: '110;a',
+      descriptor: 'aura://ApexActionController/ACTION$execute',
+      callingDescriptor: 'UNKNOWN',
+      params: {
+        namespace: 'cccalendar',
+        classname: 'cccalendarController',
+        method: 'getEventsWithFrequency',
+        params: {
+          pastMonths: 1,
+          futureMonths: Math.max(1, Math.min(24, Math.round(monthsAhead))),
+          rangeFrequency: 'MONTH',
+          eventLimit: 2000,
+          whatId: '',
+          whoId: '',
+          ownerId: '',
+        },
+        cacheable: false,
+        isContinuation: false,
+      },
+    }],
+  };
+  const context = { mode: 'PROD', fwuid, app: 'siteforce:communityApp' };
+  return new URLSearchParams({
+    message: JSON.stringify(message),
+    'aura.context': JSON.stringify(context),
+    'aura.pageURI': '/eventcalendar/s/',
+    'aura.token': 'null',
+  }).toString();
 }
 
-/** Offset of a zone from UTC at an instant, in milliseconds. */
-export function zoneOffsetMs(utcMs: number, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric',
-    hour: 'numeric', minute: 'numeric', second: 'numeric',
-  }).formatToParts(new Date(utcMs));
-  const get = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  const hour = get('hour') === 24 ? 0 : get('hour');
-  return Date.UTC(get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second')) - utcMs;
+/** Salesforce wraps the calendar payload in one more JSON string. */
+export function parseAuraResponse(payload: unknown): AuraEvent[] {
+  const outer = payload as AuraResponse;
+  const action = outer.actions?.[0];
+  if (!action) throw new Error('Salesforce returned no action');
+  if (action.state !== 'SUCCESS') throw new Error(action.message || `Salesforce action ${action.state ?? 'failed'}`);
+  const inner = action.returnValue?.returnValue;
+  if (!inner) throw new Error('Salesforce returned no calendar data');
+  const data = JSON.parse(inner) as { eventsMap?: Record<string, AuraEvent> };
+  return Object.values(data.eventsMap ?? {});
 }
 
-/** A calendar wall-clock time in `timeZone` as a UTC ISO string. */
-export function wallClockToUtc(
-  year: number, monthIndex: number, day: number, hour: number, minute: number, timeZone: string
-): string {
-  const asUtc = Date.UTC(year, monthIndex, day, hour, minute);
-  let guess = asUtc - zoneOffsetMs(asUtc, timeZone);
-  guess = asUtc - zoneOffsetMs(guess, timeZone);
-  return new Date(guess).toISOString();
+function iso(value: string | undefined): string | null {
+  if (!value) return null;
+  const at = new Date(value.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+  return Number.isNaN(at.getTime()) ? null : at.toISOString();
 }
 
-/** "2026-12-05" and "8:30a" to a start time; a date alone becomes a date-only all-day start. */
-export function startOf(date: string, time: string, timeZone = 'Australia/Sydney'): { startTime: string; dateOnly: boolean } {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  if (!m) throw new Error(`Unexpected calendar date: ${date}`);
-  const year = Number(m[1]);
-  const monthIndex = Number(m[2]) - 1;
-  const day = Number(m[3]);
-  const clock = parseClock(time);
-  if (!clock) return { startTime: wallClockToUtc(year, monthIndex, day, 0, 0, timeZone), dateOnly: true };
-  return { startTime: wallClockToUtc(year, monthIndex, day, clock.hour, clock.minute, timeZone), dateOnly: false };
-}
-
-/** Runs inside the page: the visible month and every event card on it. */
-export function extractCalendarMonth(): MonthData {
-  const host = Array.from(document.querySelectorAll('*')).find((el) => {
-    const root = (el as HTMLElement).shadowRoot;
-    return Boolean(root?.querySelector('td[data-date]'));
-  }) as HTMLElement | undefined;
-  const root = host?.shadowRoot;
-  if (!root) return { head: '', events: [] };
-
-  const head = (root.querySelector('.fc-center')?.textContent ?? '').trim();
-  const days = Array.from(root.querySelectorAll('td[data-date]')).map((td) => ({
-    date: td.getAttribute('data-date') ?? '',
-    rect: td.getBoundingClientRect(),
-  }));
-
-  const events: CalendarCard[] = [];
-  for (const anchor of Array.from(root.querySelectorAll('a.fc-event'))) {
-    const rect = anchor.getBoundingClientRect();
-    const x = rect.left + rect.width / 2;
-    const y = rect.top + rect.height / 2;
-    const day = days.find((d) => x >= d.rect.left && x <= d.rect.right && y >= d.rect.top && y <= d.rect.bottom);
-    if (!day?.date) continue;
-    const title = (anchor.querySelector('.fc-title')?.textContent ?? anchor.textContent ?? '').trim();
-    if (!title) continue;
-    const time = (anchor.querySelector('.fc-time')?.textContent ?? '').trim();
-    const id = anchor.getAttribute('data-event-id') ?? `${day.date}:${title}`;
-    events.push({ id, title, date: day.date, time });
-  }
-  return { head, events };
-}
-
-/** Runs inside the page: return the calendar to the current month. */
-export function clickToday(): boolean {
-  const host = Array.from(document.querySelectorAll('*')).find((el) => {
-    const root = (el as HTMLElement).shadowRoot;
-    return Boolean(root?.querySelector('td[data-date]'));
-  }) as HTMLElement | undefined;
-  const button = host?.shadowRoot?.querySelector('.fc-today-button') as HTMLElement | null;
-  if (!button) return false;
-  button.click();
-  return true;
-}
-
-/** Runs inside the page: show the next month. */
-export function clickNextMonth(): boolean {
-  const host = Array.from(document.querySelectorAll('*')).find((el) => {
-    const root = (el as HTMLElement).shadowRoot;
-    return Boolean(root?.querySelector('td[data-date]'));
-  }) as HTMLElement | undefined;
-  const button = host?.shadowRoot?.querySelector('.fc-next-button') as HTMLElement | null;
-  if (!button) return false;
-  button.click();
-  return true;
-}
-
-/** Runs inside the page: true once the calendar component has painted a month. */
-export function calendarReady(): boolean {
-  return Array.from(document.querySelectorAll('*')).some((el) => Boolean((el as HTMLElement).shadowRoot?.querySelector('td[data-date]')));
-}
-
-async function waitFor(page: Page, check: () => Promise<boolean>, timeoutMs: number, what: string): Promise<void> {
-  const until = Date.now() + timeoutMs;
-  while (Date.now() < until) {
-    if (await check()) return;
-    await sleep(400);
-  }
-  throw new Error(`Timed out waiting for ${what}`);
+/** One Salesforce Event as the event engine's raw shape. */
+export function toRawEvent(ev: AuraEvent): PluginRawEvent | null {
+  if (!ev.Id || !ev.Subject) return null;
+  const start = iso(ev.StartDateTime);
+  const allDayDate = ev.ActivityDate ? `${ev.ActivityDate}T00:00:00+11:00` : null;
+  const startTime = start ?? (allDayDate ? iso(allDayDate) : null);
+  if (!startTime) return null;
+  const endTime = iso(ev.EndDateTime) ?? undefined;
+  const location = ev.Location?.trim();
+  return {
+    sourceId: `smsp:${ev.Id}`,
+    title: ev.Subject.trim(),
+    description: location ? `Sydney Motorsport Park event. Location: ${location}.` : 'Sydney Motorsport Park event.',
+    startTime,
+    ...(endTime ? { endTime } : {}),
+    dateOnly: ev.IsAllDayEvent === true || !start,
+    venueName: location ? `Sydney Motorsport Park — ${location}` : 'Sydney Motorsport Park',
+    address: 'Ferrers Road, Eastern Creek NSW 2766',
+    lat: -33.8064,
+    lng: 150.8686,
+    url: CALENDAR_PAGE,
+    category: 'Motorsport',
+  };
 }
 
 /**
- * Read the Salesforce calendar behind Sydney Motorsport Park's /pages/calendar.
+ * Read SMSP's calendar straight from the Salesforce Aura action behind it.
  *
- * The page is an Aura app that renders a FullCalendar inside a shadow root, so
- * neither HTML fetching nor the normal crawler sees its events. This drives the
- * same Chromium the Facebook reader uses, walks forward month by month, and
- * reads the event blocks by matching their boxes to the day cells behind them.
+ * The rendered page uses `cccalendarController.getEventsWithFrequency` with
+ * `futureMonths` set to 12; replaying that action returns every event for the
+ * range in one 700 KB response, with UTC start/end times and the circuit
+ * location. No browser, cookies or Aura token are required. The only value
+ * that changes is `fwuid`, which is read from the public calendar page.
  */
-export async function scrapeSmspCalendar(opts: ScrapeOptions): Promise<PluginRawEvent[]> {
-  const months = Math.max(1, Math.min(24, Math.round(opts.monthsAhead ?? 12)));
-  const timeZone = opts.timeZone?.trim() || 'Australia/Sydney';
-  const browser = await Browser.connect(opts.browserUrl);
-  const page = await browser.newPage();
+export async function fetchSmspCalendar(opts: ScrapeOptions = {}): Promise<PluginRawEvent[]> {
+  const page = await fetch(CALENDAR_PAGE, {
+    headers: { accept: 'text/html', 'user-agent': 'PhotoScout/1.0 (+https://github.com/kapsikkum/photoscout)' },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!page.ok) throw new Error(`HTTP ${page.status} from the SMSP calendar page`);
+  const html = await page.text();
+  const fwuid = frameworkId(html);
+  if (!fwuid) throw new Error('Could not find the Aura framework id on the SMSP calendar page');
 
-  try {
-    await page.goto(CALENDAR_URL, { waitMs: 5000, timeoutMs: 25_000 });
-    await waitFor(page, () => page.evaluate<boolean>(calendarReady), 20_000, 'the SMSP calendar');
+  const response = await fetch(AURA_URL, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      accept: 'application/json',
+      origin: 'https://events.sydneymotorsportpark.com.au',
+      referer: CALENDAR_PAGE,
+      'user-agent': 'PhotoScout/1.0 (+https://github.com/kapsikkum/photoscout)',
+    },
+    body: auraBody(opts.monthsAhead ?? 12, fwuid),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status} from the SMSP Aura action`);
 
-    await page.evaluate<boolean>(clickToday);
-    await sleep(800);
-
-    const found = new Map<string, CalendarCard>();
-    const seenMonths = new Set<string>();
-    for (let i = 0; i < months; i++) {
-      const month = await page.evaluate<MonthData>(extractCalendarMonth);
-      if (!month.head) break;
-      if (seenMonths.has(month.head)) break;
-      seenMonths.add(month.head);
-      for (const card of month.events) found.set(`${card.date}:${card.id}`, card);
-      if (i === months - 1) break;
-
-      const before = month.head;
-      if (!(await page.evaluate<boolean>(clickNextMonth))) break;
-      await waitFor(
-        page,
-        async () => (await page.evaluate<MonthData>(extractCalendarMonth)).head !== before,
-        10_000,
-        `the month after ${before}`
-      );
-    }
-
-    const now = Date.now() - 36 * 3600_000;
-    const out: PluginRawEvent[] = [];
-    for (const card of found.values()) {
-      const { startTime, dateOnly } = startOf(card.date, card.time, timeZone);
-      if (Date.parse(startTime) < now) continue;
-      out.push({
-        sourceId: `smsp:${card.date}:${card.id}`,
-        title: card.title,
-        description: 'Sydney Motorsport Park event.',
-        startTime,
-        dateOnly,
-        venueName: 'Sydney Motorsport Park',
-        address: 'Ferrers Road, Eastern Creek NSW 2766',
-        lat: -33.8064,
-        lng: 150.8686,
-        url: CALENDAR_URL,
-        category: 'Motorsport',
-      });
-    }
-    out.sort((a, b) => a.startTime.localeCompare(b.startTime));
-    return out;
-  } finally {
-    await page.close();
+  const now = Date.now() - 36 * 3600_000;
+  const out: PluginRawEvent[] = [];
+  const seen = new Set<string>();
+  for (const raw of parseAuraResponse(await response.json())) {
+    const event = toRawEvent(raw);
+    if (!event || seen.has(event.sourceId)) continue;
+    if (Date.parse(event.startTime) < now) continue;
+    seen.add(event.sourceId);
+    out.push(event);
   }
+  out.sort((a, b) => a.startTime.localeCompare(b.startTime));
+  return out;
 }

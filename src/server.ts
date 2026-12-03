@@ -1,14 +1,10 @@
-import { Browser } from './cdp.js';
 import type { PluginContext, PluginEventLocation, PluginEventSourceResult, PluginRawEvent, ServerPlugin } from './sdk/server-api.js';
-import { CALENDAR_URL, scrapeSmspCalendar } from './scraper.js';
+import { fetchSmspCalendar } from './scraper.js';
 
 interface Settings {
-  browserUrl?: string;
   monthsAhead?: number;
-  timeZone?: string;
 }
 
-const DEFAULT_BROWSER = 'http://127.0.0.1:9222';
 const CACHE_MS = 6 * 3600_000;
 
 interface Cached {
@@ -20,21 +16,13 @@ interface Cached {
 let cache: Cached | null = null;
 let inFlight: Promise<PluginRawEvent[]> | null = null;
 
-function browserUrlOf(conf: Settings): string {
-  return conf.browserUrl?.trim() || DEFAULT_BROWSER;
-}
-
 async function read(conf: Settings): Promise<PluginRawEvent[]> {
-  const key = `${browserUrlOf(conf)}|${conf.monthsAhead ?? 12}|${conf.timeZone ?? 'Australia/Sydney'}`;
+  const key = String(conf.monthsAhead ?? 12);
   if (cache && cache.key === key && Date.now() - cache.at < CACHE_MS) return cache.events;
   if (inFlight) return inFlight;
 
   inFlight = (async () => {
-    const events = await scrapeSmspCalendar({
-      browserUrl: browserUrlOf(conf),
-      monthsAhead: conf.monthsAhead ?? 12,
-      timeZone: conf.timeZone ?? 'Australia/Sydney',
-    });
+    const events = await fetchSmspCalendar({ monthsAhead: conf.monthsAhead ?? 12 });
     cache = { at: Date.now(), key, events };
     return events;
   })().finally(() => { inFlight = null; });
@@ -49,7 +37,7 @@ const plugin: ServerPlugin = {
     ctx.events.registerSource({
       id: 'smsp-calendar',
       label: 'Sydney Motorsport Park calendar',
-      description: 'Reads the SMSP event calendar through the stealth Chromium browser: track days, ride days, drift, race meetings and club events.',
+      description: 'Track days, ride days, drift nights, race meetings and club events from the SMSP Salesforce calendar, read directly from its Aura action.',
       unofficial: true,
       async fetch(_area: PluginEventLocation): Promise<PluginEventSourceResult> {
         try {
@@ -74,20 +62,15 @@ const plugin: ServerPlugin = {
     });
 
     ctx.router.get('/status', async (_req, res) => {
-      const settings = conf();
       try {
-        const browser = await Browser.connect(browserUrlOf(settings));
-        const version = await browser.getVersion();
-        const events = await read(settings);
+        const events = await read(conf());
         res.json({
           ok: true,
-          browserUrl: browserUrlOf(settings),
-          browser: version.browser,
           events: events.length,
-          next: events.slice(0, 5).map((e) => ({ title: e.title, startTime: e.startTime })),
+          next: events.slice(0, 5).map((e) => ({ title: e.title, startTime: e.startTime, venue: e.venueName })),
         });
       } catch (err) {
-        res.status(502).json({ ok: false, browserUrl: browserUrlOf(settings), error: (err as Error).message });
+        res.status(502).json({ ok: false, error: (err as Error).message });
       }
     });
 
@@ -103,7 +86,7 @@ const plugin: ServerPlugin = {
       }
     });
 
-    ctx.log.info(`SMSP calendar source ready at ${CALENDAR_URL}`);
+    ctx.log.info('SMSP calendar source ready (Salesforce Aura)');
   },
 };
 

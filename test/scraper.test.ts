@@ -1,29 +1,60 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseClock, startOf, wallClockToUtc } from '../src/scraper.js';
+import { auraBody, frameworkId, parseAuraResponse, toRawEvent } from '../src/scraper.js';
 
-test('calendar clock labels become 24-hour time', () => {
-  assert.deepEqual(parseClock('8:30a'), { hour: 8, minute: 30 });
-  assert.deepEqual(parseClock('6:30p'), { hour: 18, minute: 30 });
-  assert.deepEqual(parseClock('2p'), { hour: 14, minute: 0 });
-  assert.deepEqual(parseClock('12a'), { hour: 0, minute: 0 });
-  assert.deepEqual(parseClock('12p'), { hour: 12, minute: 0 });
-  assert.equal(parseClock('All day'), null);
+test('the Aura framework id is read from the page bootstrap URL', () => {
+  const html = '<script src="/s/sfsites/l/%7B%22mode%22%3A%22PROD%22%2C%22fwuid%22%3A%22ABC123xyz%22%7D/app.js"></script>';
+  assert.equal(frameworkId(html), 'ABC123xyz');
+  assert.equal(frameworkId('{"fwuid":"plain-value"}'), 'plain-value');
+  assert.equal(frameworkId('<html></html>'), null);
 });
 
-test('Sydney wall-clock times cross the UTC day correctly', () => {
-  // AEDT is UTC+11, so 8:30 am local is 21:30 the previous day in UTC.
-  assert.equal(wallClockToUtc(2026, 11, 5, 8, 30, 'Australia/Sydney'), '2026-12-04T21:30:00.000Z');
-  assert.equal(wallClockToUtc(2026, 11, 5, 18, 30, 'Australia/Sydney'), '2026-12-05T07:30:00.000Z');
+test('the action body asks for the configured month range', () => {
+  const body = new URLSearchParams(auraBody(12, 'FW'));
+  const message = JSON.parse(body.get('message') ?? '{}');
+  const context = JSON.parse(body.get('aura.context') ?? '{}');
+  assert.equal(message.actions[0].params.namespace, 'cccalendar');
+  assert.equal(message.actions[0].params.classname, 'cccalendarController');
+  assert.equal(message.actions[0].params.method, 'getEventsWithFrequency');
+  assert.equal(message.actions[0].params.params.futureMonths, 12);
+  assert.equal(message.actions[0].params.params.eventLimit, 2000);
+  assert.equal(context.fwuid, 'FW');
 });
 
-test('an event date with a clock time is timed, without one is all-day', () => {
-  assert.deepEqual(startOf('2026-12-05', '8:30a'), {
-    startTime: '2026-12-04T21:30:00.000Z',
-    dateOnly: false,
+test('the doubly wrapped Aura payload yields events', () => {
+  const inner = JSON.stringify({
+    siteUrl: 'https://events.sydneymotorsportpark.com.au/eventcalendar',
+    eventsMap: {
+      a: { Id: 'a', Subject: 'SMSP Track Day', StartDateTime: '2026-12-18T21:30:00.000+0000', EndDateTime: '2026-12-19T05:30:00.000+0000', Location: 'Gardner (GP)' },
+    },
   });
-  assert.deepEqual(startOf('2026-12-05', ''), {
-    startTime: '2026-12-04T13:00:00.000Z',
-    dateOnly: true,
+  const events = parseAuraResponse({ actions: [{ state: 'SUCCESS', returnValue: { returnValue: inner } }] });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].Subject, 'SMSP Track Day');
+});
+
+test('a Salesforce event becomes a PhotoScout event in UTC', () => {
+  const event = toRawEvent({
+    Id: '00U123',
+    Subject: '  SMSP Night Sprint ',
+    StartDateTime: '2026-12-18T07:30:00.000+0000',
+    EndDateTime: '2026-12-18T11:30:00.000+0000',
+    Location: 'Gardner (GP)',
+    IsAllDayEvent: false,
   });
+  assert.ok(event);
+  assert.equal(event.sourceId, 'smsp:00U123');
+  assert.equal(event.title, 'SMSP Night Sprint');
+  assert.equal(event.startTime, '2026-12-18T07:30:00.000Z');
+  assert.equal(event.endTime, '2026-12-18T11:30:00.000Z');
+  assert.equal(event.dateOnly, false);
+  assert.equal(event.venueName, 'Sydney Motorsport Park — Gardner (GP)');
+  assert.equal(event.category, 'Motorsport');
+});
+
+test('an all-day event uses its calendar date and is marked date-only', () => {
+  const event = toRawEvent({ Id: 'b', Subject: 'Track day', ActivityDate: '2026-12-05', IsAllDayEvent: true });
+  assert.ok(event);
+  assert.equal(event.dateOnly, true);
+  assert.equal(event.startTime, '2026-12-04T13:00:00.000Z');
 });
