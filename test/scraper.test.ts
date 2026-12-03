@@ -50,6 +50,7 @@ test('a Salesforce event becomes a PhotoScout event in UTC', () => {
   assert.equal(event.dateOnly, false);
   assert.equal(event.venueName, 'Sydney Motorsport Park — Gardner (GP)');
   assert.equal(event.category, 'Motorsport');
+  assert.match(event.imageUrl ?? '', /^https:\/\/cdn\.shopify\.com\//);
 });
 
 test('an all-day event uses its calendar date and is marked date-only', () => {
