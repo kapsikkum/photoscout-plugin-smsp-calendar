@@ -4,7 +4,7 @@ export const CALENDAR_PAGE = 'https://events.sydneymotorsportpark.com.au/eventca
 export const AURA_URL = 'https://events.sydneymotorsportpark.com.au/eventcalendar/s/sfsites/aura?r=5&aura.ApexAction.execute=1';
 
 /** A track photograph from SMSP's own product page, used as the default flyer. */
-export const HERO_IMAGE = 'https://cdn.shopify.com/s/files/1/2158/7953/products/smsp-track-days-458698.jpg?v=1742863529&width=1200&height=675&crop=center';
+export const HERO_IMAGE = 'https://cdn.shopify.com/s/files/1/2158/7953/t/11/assets/pf-e9febaff--ARDCnewsletterheader.jpg?v=1594706770';
 
 export interface ScrapeOptions {
   /** How many months after the current one to ask for. 12 covers a year. */

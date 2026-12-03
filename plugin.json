@@ -1,7 +1,7 @@
 {
   "id": "events.24thframe.smsp-calendar",
   "name": "Sydney Motorsport Park Calendar",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Track days, ride days, drift nights, race meetings and club events from the Sydney Motorsport Park calendar, read directly from its Salesforce Aura API.",
   "author": "24th Frame",
   "homepage": "https://www.sydneymotorsportpark.com.au/pages/calendar",

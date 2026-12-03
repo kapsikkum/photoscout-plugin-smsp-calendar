@@ -28,7 +28,7 @@ npm install
 npm run check
 ```
 
-Upload `dist/events.24thframe.smsp-calendar-1.1.1.zip` under **Settings → Manage plugins → Upload**, or install it from the registry.
+Upload `dist/events.24thframe.smsp-calendar-1.1.2.zip` under **Settings → Manage plugins → Upload**, or install it from the registry.
 
 Then enable it. It appears under **Settings → Events → Sources** as **Sydney Motorsport Park calendar**. The default asks for 12 months ahead; raise it to 24 in the plugin settings if wanted.
 
